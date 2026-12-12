@@ -12,351 +12,396 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit;
 }
 
-$BillId = isset($_REQUEST['BillId']) ? $_REQUEST['BillId'] : -1;
-$LoginUserId = isset($_REQUEST['LoginUserId']) ? $_REQUEST['LoginUserId'] : 0;
-
-if ($BillId == -1) {
-    echo "Parameter is invalid";
-    exit;
-}
-
-// Print options default to on so existing links keep the full layout
-$IsPrintAmountBDT = isset($_REQUEST['IsPrintAmountBDT']) ? (int) $_REQUEST['IsPrintAmountBDT'] : 1;
-$IsPrintStyle = isset($_REQUEST['IsPrintStyle']) ? (int) $_REQUEST['IsPrintStyle'] : 1;
-$IsPrintMerchandiser = isset($_REQUEST['IsPrintMerchandiser']) ? (int) $_REQUEST['IsPrintMerchandiser'] : 1;
-$IsPrintOrderNo = isset($_REQUEST['IsPrintOrderNo']) ? (int) $_REQUEST['IsPrintOrderNo'] : 1;
-$IsPrintServiceType = isset($_REQUEST['IsPrintServiceType']) ? (int) $_REQUEST['IsPrintServiceType'] : 1;
-
-include_once('../env.php');
-require_once("../source/api/pdolibs/Db.class.php");
-require("PhpSpreadsheet/vendor/autoload.php");
+//===========================================================================================================
+//===============================Bill Summary (Excel)========================================================
+//===========================================================================================================
+// Data, columns, totals and fixed wording are shared with GenerateBill.php
+require_once(dirname(__FILE__) . '/bill_summary_common.php');
+require(dirname(__FILE__) . "/PhpSpreadsheet/vendor/autoload.php");
 
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\RichText\RichText;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
+use PhpOffice\PhpSpreadsheet\Worksheet\Drawing;
+use PhpOffice\PhpSpreadsheet\Worksheet\PageSetup;
 
-$db = new Db();
-$date = date('d/m/Y');
+$fontName = 'Arial';
+$fontSize = 10;
+$lineHeight = 13.5; // row height in points for one line of 10pt text
 
-$CustomerCode = "";
-$CustomerName = "";
-$BillNumber = "";
-$Remarks = "";
-$BillDate = "";
-$withinPeriod = "15 days of invoice date";
-
-$contactPerson = '';
-$contactPhone = '';
-
-$sqlu = "SELECT UserName, Email, PhoneNo FROM t_users where UserId=$LoginUserId;";
-$sqluresult = $db->query($sqlu);
-foreach ($sqluresult as $result) {
-    $contactPerson = $result['UserName'];
-    $contactPhone = $result['PhoneNo'];
-}
-
-$TotalBaseAmount=0;
-$TotalTransactionAmount=0;
-$RebatePercentage=0;
-$RebateAmount=0;
-$RebateAmountUSD=0;
-$VATPercentage=0;
-$VATAmount=0;
-$VATAmountUSD=0;
-$TaxPercentage=0;
-$TaxAmount=0;
-$TaxAmountUSD=0;
-$Total=0;
-$TotalUSD=0;
-
-// Get Bill Header Data
-$sqlm = "SELECT b.CustomerCode, b.CustomerName, a.Remarks, a.BillNumber, a.BillDate,
-ifnull(a.TotalBaseAmount,0) as TotalBaseAmount,ifnull(a.TotalTransactionAmount,0) as TotalTransactionAmount, ifnull(a.RebatePercentage,0) as RebatePercentage, 
-ifnull(a.RebateAmount,0) as RebateAmount, ifnull(a.RebateAmountUSD,0) as RebateAmountUSD,
-ifnull(a.VATPercentage,0) as VATPercentage, ifnull(a.VATAmount,0) as VATAmount, ifnull(a.VATAmountUSD,0) as VATAmountUSD,
-ifnull(a.TaxPercentage,0) as TaxPercentage, ifnull(a.TaxAmount,0) as TaxAmount, ifnull(a.TaxAmountUSD,0) as TaxAmountUSD
-FROM t_bill a 
-inner join t_customer b on a.CustomerId=b.CustomerId
-where a.BillId=$BillId;";
-
-$sqlmresult = $db->query($sqlm);
-
-foreach ($sqlmresult as $result) {
-    $CustomerCode = $result['CustomerCode'];
-    $CustomerName = $result['CustomerName'];
-    $BillNumber = $result['BillNumber'];
-    $Remarks = $result['Remarks'];
-    $BillDate = date('d/m/Y', strtotime($result['BillDate']));
-
-    $TotalBaseAmount = $result['TotalBaseAmount'];
-    $TotalTransactionAmount = $result['TotalTransactionAmount'];
-    $RebatePercentage = $result['RebatePercentage'];
-    $RebateAmount = $result['RebateAmount'];
-    $RebateAmountUSD = $result['RebateAmountUSD'];
-    $VATPercentage = $result['VATPercentage'];
-    $VATAmount = $result['VATAmount'];
-    $VATAmountUSD = $result['VATAmountUSD'];
-    $TaxPercentage = $result['TaxPercentage'];
-    $TaxAmount = $result['TaxAmount'];
-    $TaxAmountUSD = $result['TaxAmountUSD'];
-    $Total = $TotalBaseAmount - $RebateAmount - $VATAmount - $TaxAmount;
-    $TotalUSD = $TotalTransactionAmount - $RebateAmountUSD - $VATAmountUSD - $TaxAmountUSD;
-}
-
-// Get Bill Items Data
-$sqlf = "SELECT DATE_FORMAT(STR_TO_DATE(b.TransactionDate, '%d%m%Y'), '%d/%m/%Y') as TransactionDate,
-		b.GeneralDescription9,b.TransactionReference,b.GeneralDescription11,b.GeneralDescription17,
-		b.OrderNumber,b.TransactionAmount, b.ExchangeRate, b.BaseAmount,b.GeneralDescription14,b.GeneralDescription20
-		FROM t_billitems a 
-		inner join t_invoiceitems b on a.InvoiceItemId=b.InvoiceItemId
-		where a.BillId=$BillId
-		order by a.BillItemId ASC;";
-
-$sqlLoop1result = $db->query($sqlf);
-
-// Create new Spreadsheet object
 $spreadsheet = new Spreadsheet();
+$spreadsheet->getDefaultStyle()->getFont()->setName($fontName)->setSize($fontSize);
+$spreadsheet->getDefaultStyle()->getFont()->getColor()->setRGB($billColor['dark']);
+$spreadsheet->getDefaultStyle()->getAlignment()->setVertical(Alignment::VERTICAL_TOP);
 $sheet = $spreadsheet->getActiveSheet();
-$sheet->setTitle('Bill');
+$sheet->setTitle($billTitle);
+$sheet->setShowGridlines(false);
 
-$columns = [
-    ['key' => 'TransactionDate', 'label' => 'Invoice Date', 'width' => 12, 'visible' => true],
-    ['key' => 'TransactionReference', 'label' => 'Invoice Number', 'width' => 18, 'visible' => true],
-    ['key' => 'GeneralDescription9', 'label' => 'Report Number', 'width' => 15, 'visible' => true],
-    ['key' => 'GeneralDescription11', 'label' => 'Buyer Name', 'width' => 25, 'visible' => true],
-    ['key' => 'TransactionAmount', 'label' => 'Amount in FC', 'width' => 15, 'visible' => true, 'number' => true],
-    ['key' => 'ExchangeRate', 'label' => 'Ex. Rate', 'width' => 10, 'visible' => ($IsPrintAmountBDT == 1), 'number' => true],
-    ['key' => 'BaseAmount', 'label' => 'Amount in BDT', 'width' => 18, 'visible' => ($IsPrintAmountBDT == 1), 'number' => true],
-    ['key' => 'GeneralDescription17', 'label' => 'Style Number', 'width' => 20, 'visible' => ($IsPrintStyle == 1)],
-    ['key' => 'OrderNumber', 'label' => 'Order Number', 'width' => 15, 'visible' => ($IsPrintOrderNo == 1)],
-    ['key' => 'GeneralDescription14', 'label' => 'Merchandiser Name', 'width' => 20, 'visible' => ($IsPrintMerchandiser == 1)],
-    ['key' => 'GeneralDescription20', 'label' => 'Service Type', 'width' => 12, 'visible' => ($IsPrintServiceType == 1)],
-];
-
-$columns = array_values(array_filter($columns, function ($col) {
-    return $col['visible'];
-}));
-
-// Map each remaining column onto a spreadsheet letter, keyed by source field
+//===========================================================================================================
+// Columns
+//===========================================================================================================
+$colCount = count($columns);
 $colLetter = [];
+$colWidths = [];
 foreach ($columns as $i => $col) {
     $letter = Coordinate::stringFromColumnIndex($i + 1);
     $columns[$i]['letter'] = $letter;
     $colLetter[$col['key']] = $letter;
-    $sheet->getColumnDimension($letter)->setWidth($col['width']);
+    $colWidths[$i + 1] = $col['xlsWidth'];
+    $sheet->getColumnDimension($letter)->setWidth($col['xlsWidth']);
+}
+$lastCol = $columns[$colCount - 1]['letter'];
+$totalWidth = array_sum($colWidths);
+
+/** Width, in Excel column-width units, of the columns $from..$to (1-based). */
+$spanWidth = function ($from, $to) use ($colWidths) {
+    $width = 0;
+    for ($i = $from; $i <= $to; $i++) {
+        $width += $colWidths[$i];
+    }
+    return $width;
+};
+
+/** The column (between $min and $max) whose right edge is closest to $fraction of the table width. */
+$columnNear = function ($fraction, $min, $max) use ($spanWidth, $totalWidth) {
+    $best = $min;
+    $bestDistance = null;
+    for ($i = $min; $i <= $max; $i++) {
+        $distance = abs($spanWidth(1, $i) / $totalWidth - $fraction);
+        if ($bestDistance === null || $distance < $bestDistance) {
+            $best = $i;
+            $bestDistance = $distance;
+        }
+    }
+    return $best;
+};
+
+/** Rough number of lines a text needs when wrapped in $width column-width units ($charScale: wider for bold or larger text). */
+$lineCount = function ($text, $width, $charScale = 0.95) {
+    $lines = 0;
+    foreach (explode("\n", (string) $text) as $part) {
+        $lines += max(1, (int) ceil(mb_strlen($part) * $charScale / max(1, $width - 1)));
+    }
+    return $lines;
+};
+
+/** Rich text from [text, bold] parts; runs do not inherit the cell font, so it is set on each one. */
+$richText = function ($parts, $size) use ($fontName, $billColor) {
+    $rich = new RichText();
+    foreach ($parts as $part) {
+        $run = $rich->createTextRun($part[0]);
+        $run->getFont()->setName($fontName)->setSize(isset($part[2]) ? $part[2] : $size)->setBold(!empty($part[1]));
+        $run->getFont()->getColor()->setRGB($billColor['dark']);
+    }
+    return $rich;
+};
+
+/** Writes a text (or rich text) into the columns $from..$to of the rows $row..$rowTo, merged and wrapped. */
+$putText = function ($from, $to, $row, $value, $bold = false, $size = null, $rowTo = null) use ($sheet) {
+    $cell = Coordinate::stringFromColumnIndex($from) . $row;
+    $rowTo = $rowTo === null ? $row : $rowTo;
+    if ($value instanceof RichText) {
+        $sheet->setCellValue($cell, $value);
+    } else {
+        $sheet->setCellValueExplicit($cell, (string) $value, DataType::TYPE_STRING);
+    }
+    if ($to > $from || $rowTo > $row) {
+        $sheet->mergeCells($cell . ':' . Coordinate::stringFromColumnIndex($to) . $rowTo);
+    }
+    $style = $sheet->getStyle($cell);
+    $style->getAlignment()->setWrapText(true);
+    if ($bold) {
+        $style->getFont()->setBold(true);
+    }
+    if ($size !== null) {
+        $style->getFont()->setSize($size);
+    }
+    return $cell;
+};
+
+//===========================================================================================================
+// Title and logo
+//===========================================================================================================
+$row = 1;
+$sheet->getRowDimension($row)->setRowHeight(42);
+
+// The logo is right-aligned with the last column: it is anchored in the column where it has to start
+$logoAnchor = $colCount + 1;
+if (is_file($billLogoFile)) {
+    $logoHeight = 48;
+    $logoSize = getimagesize($billLogoFile);
+    $logoWidth = $logoSize ? $logoHeight * $logoSize[0] / $logoSize[1] : $logoHeight * 3;
+    $logoAnchor = $colCount;
+    $pixels = 0;
+    while (true) {
+        $pixels += $colWidths[$logoAnchor] * 7 + 5; // column width in pixels
+        if ($pixels >= $logoWidth || $logoAnchor == 1) {
+            break;
+        }
+        $logoAnchor--;
+    }
+    $logo = new Drawing();
+    $logo->setName('Logo');
+    $logo->setPath($billLogoFile);
+    $logo->setHeight($logoHeight);
+    $logo->setCoordinates(Coordinate::stringFromColumnIndex($logoAnchor) . $row);
+    $logo->setOffsetX((int) max(0, $pixels - $logoWidth));
+    $logo->setOffsetY(4);
+    $logo->setWorksheet($sheet);
 }
 
-$lastCol = $columns[count($columns) - 1]['letter'];
-$colCount = count($columns);
+// The title stops before the logo and shrinks when long remarks would not fit
+$titleParts = [[$billTitle, false, 26]];
+if ($Remarks !== '') {
+    $titleParts[] = ['  (' . $Remarks . ')', false, 14];
+}
+$titleCell = $putText(1, max(1, $logoAnchor - 1), $row, $richText($titleParts, 26), false, 26);
+$sheet->getStyle($titleCell)->getAlignment()->setVertical(Alignment::VERTICAL_CENTER)->setWrapText(false)->setShrinkToFit(true);
 
-// Header Section
-$sheet->setCellValue('A1', $Remarks ? "Bill (" . $Remarks . ")" : "Bill");
-$sheet->getStyle('A1')->getFont()->setBold(true)->setSize(14);
-$sheet->mergeCells('A1:' . $lastCol . '1');
+$row++;
+$sheet->getRowDimension($row)->setRowHeight(6);
 
-$sheet->setCellValue('A2', 'Bill Reference No: ' . $BillNumber);
-$sheet->getStyle('A2')->getFont()->setBold(true);
-$sheet->mergeCells('A2:' . $lastCol . '2');
+//===========================================================================================================
+// To / From
+//===========================================================================================================
+$toEnd = $columnNear(0.606, 2, $colCount - 2);
+$fromStart = $toEnd + 1;
+$toWidth = $spanWidth(1, $toEnd);
+$fromWidth = $spanWidth($fromStart, $colCount);
 
-$sheet->setCellValue('A3', 'Client Code: ' . $CustomerCode);
-$sheet->mergeCells('A3:' . $lastCol . '3');
+$row++;
+$putText(1, $toEnd, $row, 'To:');
+$putText($fromStart, $colCount, $row, 'From:');
 
-$sheet->setCellValue('A4', 'Client Name: ' . $CustomerName);
-$sheet->mergeCells('A4:' . $lastCol . '4');
+$row++;
+$putText(1, $toEnd, $row, $CustomerName, true, 12);
+$putText($fromStart, $colCount, $row, $billText['companyName'], true, 12);
+$sheet->getRowDimension($row)->setRowHeight(16 * max($lineCount($CustomerName, $toWidth, 1.3), $lineCount($billText['companyName'], $fromWidth, 1.3)));
 
-$sheet->setCellValue('A5', 'Bill Date: ' . $BillDate);
-$sheet->mergeCells('A5:' . $lastCol . '5');
+$row++;
+$companyAddress = implode("\n", $billText['companyAddress']);
+$putText(1, $toEnd, $row, $CustomerAddress);
+$putText($fromStart, $colCount, $row, $companyAddress);
+$sheet->getRowDimension($row)->setRowHeight($lineHeight * max($lineCount($CustomerAddress, $toWidth), $lineCount($companyAddress, $fromWidth)));
 
-// Table Header Row
-$headerRow = 7;
+$row++;
+$sheet->getRowDimension($row)->setRowHeight(8);
+
+$detailRows = [
+    ['Attention:  ' . $AttentionName, 'Bill Reference:  ' . $BillNumber],
+    ['Designation:  ' . $AttentionDesignation, 'Client Code:  ' . $CustomerCode],
+    ['Email:  ' . $AttentionEmail, 'Bill Date:  ' . $BillDate],
+];
+foreach ($detailRows as $detail) {
+    $row++;
+    $putText(1, $toEnd, $row, $detail[0]);
+    $putText($fromStart, $colCount, $row, $detail[1]);
+    $sheet->getRowDimension($row)->setRowHeight($lineHeight * max($lineCount($detail[0], $toWidth), $lineCount($detail[1], $fromWidth)));
+}
+
+$row++;
+$sheet->getRowDimension($row)->setRowHeight(8);
+
+$row++;
+$putText(1, $colCount, $row, $billText['intro']);
+$sheet->getRowDimension($row)->setRowHeight($lineHeight * $lineCount($billText['intro'], $totalWidth));
+
+$row++;
+$sheet->getRowDimension($row)->setRowHeight(6);
+
+//===========================================================================================================
+// Invoice table
+//===========================================================================================================
+$row++;
+$headerRow = $row;
 foreach ($columns as $col) {
     $sheet->setCellValue($col['letter'] . $headerRow, $col['label']);
+    $sheet->getStyle($col['letter'] . $headerRow)->getAlignment()
+        ->setHorizontal($col['align'] == 'right' ? Alignment::HORIZONTAL_RIGHT : Alignment::HORIZONTAL_LEFT);
 }
+$sheet->getStyle('A' . $headerRow . ':' . $lastCol . $headerRow)->applyFromArray([
+    'font' => ['bold' => true, 'color' => ['rgb' => 'FFFFFF']],
+    'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => $billColor['dark']]],
+    'alignment' => ['vertical' => Alignment::VERTICAL_CENTER],
+]);
+$sheet->getRowDimension($headerRow)->setRowHeight(20);
 
-// Style header row
-$headerStyle = [
-    'font' => ['bold' => true],
-    'fill' => [
-        'fillType' => Fill::FILL_SOLID,
-        'startColor' => ['rgb' => 'FFC900']
-    ],
-    'borders' => [
-        'allBorders' => [
-            'borderStyle' => Border::BORDER_THIN,
-        ],
-    ],
-    'alignment' => [
-        'horizontal' => Alignment::HORIZONTAL_CENTER,
-        'vertical' => Alignment::VERTICAL_CENTER,
-    ],
-];
-$sheet->getStyle('A' . $headerRow . ':' . $lastCol . $headerRow)->applyFromArray($headerStyle);
-
-// Data Rows
-$dataRow = 8;
-
-foreach ($sqlLoop1result as $result) {
+$firstDataRow = $headerRow + 1;
+$dataRow = $firstDataRow;
+foreach ($billItems as $item) {
     foreach ($columns as $col) {
-        $sheet->setCellValue($col['letter'] . $dataRow, isset($result[$col['key']]) ? $result[$col['key']] : '');
+        $raw = isset($item[$col['key']]) ? $item[$col['key']] : '';
+        $cell = $col['letter'] . $dataRow;
+        if (!empty($col['number']) && is_numeric($raw)) {
+            $sheet->setCellValueExplicit($cell, (float) $raw, DataType::TYPE_NUMERIC);
+        } else {
+            // Kept as text so that style and order numbers do not lose leading zeros
+            $sheet->setCellValueExplicit($cell, trim((string) $raw), DataType::TYPE_STRING);
+        }
     }
     $dataRow++;
 }
+$lastItemRow = $dataRow - 1;
 
-// Summary Rows
-$labelCol = $colLetter['GeneralDescription11'];
-$fcCol = $colLetter['TransactionAmount'];
-$showBDT = ($IsPrintAmountBDT == 1);
-// Without the BDT column the charge figures have nowhere to go, so they move to the FC column
-$amountCol = $showBDT ? $colLetter['BaseAmount'] : $fcCol;
-
-if (count($sqlLoop1result) > 0) {
-    // Sub Total Row
-    $sheet->setCellValue($labelCol . $dataRow, 'Sub Total');
-    $sheet->setCellValue($fcCol . $dataRow, $TotalTransactionAmount);
-    $sheet->getStyle($labelCol . $dataRow)->getFont()->setBold(true);
-    $sheet->getStyle($fcCol . $dataRow)->getFont()->setBold(true);
-    if ($showBDT) {
-        $sheet->setCellValue($amountCol . $dataRow, $TotalBaseAmount);
-        $sheet->getStyle($amountCol . $dataRow)->getFont()->setBold(true);
-    }
-    $dataRow++;
-
-    // Rebate Row
-    if ($RebatePercentage > 0) {
-        $sheet->setCellValue($labelCol . $dataRow, 'Rebate(' . $RebatePercentage . '%)');
-        $sheet->setCellValue($amountCol . $dataRow, $showBDT ? $RebateAmount : $RebateAmountUSD);
-        $dataRow++;
-    }
-
-    // VAT Row
-    if ($VATPercentage > 0) {
-        $sheet->setCellValue($labelCol . $dataRow, 'VAT(' . $VATPercentage . '%)');
-        $sheet->setCellValue($amountCol . $dataRow, $showBDT ? $VATAmount : $VATAmountUSD);
-        $dataRow++;
-    }
-
-    // Tax Row
-    if ($TaxPercentage > 0) {
-        $sheet->setCellValue($labelCol . $dataRow, 'Tax(' . $TaxPercentage . '%)');
-        $sheet->setCellValue($amountCol . $dataRow, $showBDT ? $TaxAmount : $TaxAmountUSD);
-        $dataRow++;
-    }
-
-    // Total Row
-    $sheet->setCellValue($labelCol . $dataRow, 'Total');
-    $sheet->setCellValue($amountCol . $dataRow, $showBDT ? $Total : $TotalUSD);
-    $sheet->getStyle($labelCol . $dataRow)->getFont()->setBold(true);
-    $sheet->getStyle($amountCol . $dataRow)->getFont()->setBold(true);
+if ($lastItemRow >= $firstDataRow) {
+    $itemRange = 'A' . $firstDataRow . ':' . $lastCol . $lastItemRow;
+    $rowLine = ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => $billColor['rowLine']]];
+    $sheet->getStyle($itemRange)->applyFromArray(['borders' => ['bottom' => $rowLine, 'horizontal' => $rowLine]]);
+    $sheet->getStyle($itemRange)->getAlignment()->setWrapText(true);
 }
 
-// Style data area with borders
-$lastDataRow = $dataRow;
-$dataStyle = [
-    'borders' => [
-        'allBorders' => [
-            'borderStyle' => Border::BORDER_THIN,
-        ],
-    ],
-];
-$sheet->getStyle('A' . $headerRow . ':' . $lastCol . $lastDataRow)->applyFromArray($dataStyle);
+// Totals: label in the Buyer Name column, Net total highlighted from the label to the last amount column.
+// As in the template, a grey line runs above every totals row (so also above Net total) from the label to
+// the last amount column, with upright lines after the label and after Amount in FC on the rows above Net total.
+$totalLine = ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => $billColor['totalLine']]];
+$totalsFirstLetter = $colLetter[$totalsLabelKey];
+$totalsLastLetter = $colLetter[$totalsLastKey];
+if (count($totalRows) > 0 && $lastItemRow >= $firstDataRow) {
+    // The line above the first totals row shares its edge with the last invoice row
+    $sheet->getStyle($totalsFirstLetter . $lastItemRow . ':' . $totalsLastLetter . $lastItemRow)->applyFromArray(['borders' => ['bottom' => $totalLine]]);
+}
+foreach ($totalRows as $totalRow) {
+    $labelCell = $colLetter[$totalsLabelKey] . $dataRow;
+    $sheet->setCellValueExplicit($labelCell, $totalRow['label'], DataType::TYPE_STRING);
+    $sheet->getStyle($labelCell)->getFont()->setBold(true);
+    $sheet->getStyle($labelCell)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+
+    foreach ($totalRow['values'] as $key => $amount) {
+        $sheet->setCellValueExplicit($colLetter[$key] . $dataRow, round((float) $amount, 2), DataType::TYPE_NUMERIC);
+        $sheet->getStyle($colLetter[$key] . $dataRow)->getFont()->setBold($totalRow['boldValues']);
+    }
+
+    $sheet->getStyle($labelCell . ':' . $totalsLastLetter . $dataRow)->applyFromArray(['borders' => ['top' => $totalLine]]);
+    if ($totalRow['highlight']) {
+        $sheet->getStyle($labelCell . ':' . $totalsLastLetter . $dataRow)->applyFromArray([
+            'font' => ['bold' => true],
+            'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => $billColor['highlight']]],
+        ]);
+    } else {
+        foreach ([$totalsLabelKey, 'TransactionAmount'] as $key) {
+            if ($colLetter[$key] !== $totalsLastLetter) {
+                $sheet->getStyle($colLetter[$key] . $dataRow)->applyFromArray(['borders' => ['right' => $totalLine]]);
+            }
+        }
+    }
+    $sheet->getRowDimension($dataRow)->setRowHeight(16);
+    $dataRow++;
+}
+$lastTableRow = $dataRow - 1;
 
 // Format and right align the numeric columns
-foreach ($columns as $col) {
-    if (empty($col['number'])) {
-        continue;
+if ($lastTableRow >= $firstDataRow) {
+    foreach ($columns as $col) {
+        if (empty($col['number'])) {
+            continue;
+        }
+        $range = $col['letter'] . $firstDataRow . ':' . $col['letter'] . $lastTableRow;
+        $sheet->getStyle($range)->getNumberFormat()->setFormatCode('#,##0.00');
+        $sheet->getStyle($range)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
     }
-    $range = $col['letter'] . '8:' . $col['letter'] . $lastDataRow;
-    $sheet->getStyle($range)->getNumberFormat()->setFormatCode('#,##0.00');
-    $sheet->getStyle($range)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
 }
 
-// Bank Details Section
-$bankEndCol = Coordinate::stringFromColumnIndex(min(6, $colCount));
-$bankCol1 = Coordinate::stringFromColumnIndex(1);
-$bankCol2 = Coordinate::stringFromColumnIndex(2);
-$bankCol3 = Coordinate::stringFromColumnIndex(4);
-$bankCol4 = Coordinate::stringFromColumnIndex(5);
+//===========================================================================================================
+// Payment information: bank | bank | terms and contact, with the gateway line under the two banks
+//===========================================================================================================
+$bank1End = $columnNear(0.317, 1, $colCount - 2);
+$bank2End = $columnNear(0.622, $bank1End + 1, $colCount - 1);
+$bank1Width = $spanWidth(1, $bank1End);
+$bank2Width = $spanWidth($bank1End + 1, $bank2End);
+$termsStart = $bank2End + 1;
+$termsWidth = $spanWidth($termsStart, $colCount);
 
-$bankRow = $lastDataRow + 2;
+$row = $lastTableRow + 2;
+$putText(1, $colCount, $row, $billText['paymentHeading'], true, 11);
+$sheet->getRowDimension($row)->setRowHeight(18);
 
-$sheet->setCellValue($bankCol1 . $bankRow, 'Cash / BEFTN / RTGS / Pay Order / Cheque Deposit');
-$sheet->getStyle($bankCol1 . $bankRow)->getFont()->setBold(true);
-$sheet->getStyle($bankCol1 . $bankRow)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('FFC900');
-$sheet->mergeCells($bankCol1 . $bankRow . ':' . $bankEndCol . $bankRow);
+// Bank names, with the payment terms beside them over two rows
+$row++;
+$bankFirstRow = $row;
+$termsPlain = $billText['termsBefore'] . $billText['termsBold'] . $billText['termsAfter'];
+$putText(1, $bank1End, $row, $billText['banks'][0]['name'], true);
+$putText($bank1End + 1, $bank2End, $row, $billText['banks'][1]['name'], true);
+$putText($termsStart, $colCount, $row, $richText([
+    [$billText['termsBefore'], false],
+    [$billText['termsBold'], true],
+    [$billText['termsAfter'], false],
+], $fontSize), false, null, $row + 1);
+$nameLines = max(
+    $lineCount($billText['banks'][0]['name'], $bank1Width, 1.05),
+    $lineCount($billText['banks'][1]['name'], $bank2Width, 1.05),
+    $lineCount($termsPlain, $termsWidth) - 1
+);
+$sheet->getRowDimension($row)->setRowHeight($lineHeight * $nameLines);
 
-$bankRow++;
-$sheet->setCellValue($bankCol1 . $bankRow, 'Bank Name:');
-$sheet->setCellValue($bankCol2 . $bankRow, 'Standard Chartered Bank (SCB)');
-$sheet->setCellValue($bankCol3 . $bankRow, 'Bank Name:');
-$sheet->setCellValue($bankCol4 . $bankRow, 'The Hongkong and Shanghai Banking Corporation (HSBC)');
-
-$bankRow++;
-$sheet->setCellValue($bankCol1 . $bankRow, 'A/C Name:');
-$sheet->setCellValue($bankCol2 . $bankRow, 'ITS LABTEST BANGLADESH LTD');
-$sheet->setCellValue($bankCol3 . $bankRow, 'A/C Name:');
-$sheet->setCellValue($bankCol4 . $bankRow, 'ITS LABTEST BANGLADESH LTD');
-
-$bankRow++;
-$sheet->setCellValue($bankCol1 . $bankRow, 'A/C Number:');
-$sheet->setCellValue($bankCol2 . $bankRow, '01-2334178-01');
-$sheet->setCellValue($bankCol3 . $bankRow, 'A/C Number:');
-$sheet->setCellValue($bankCol4 . $bankRow, '001-289438-011');
-
-$bankRow++;
-$sheet->setCellValue($bankCol1 . $bankRow, 'Branch:');
-$sheet->setCellValue($bankCol2 . $bankRow, 'Gulshan');
-$sheet->setCellValue($bankCol3 . $bankRow, 'Branch:');
-$sheet->setCellValue($bankCol4 . $bankRow, 'Gulshan');
-
-$bankRow++;
-$sheet->setCellValue($bankCol1 . $bankRow, 'Online Payment Gateway: https://invoice.sslcommerz.com/invoice-form?&refer=5F868A8E0553C');
-$sheet->getStyle($bankCol1 . $bankRow)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('92D050');
-$sheet->mergeCells($bankCol1 . $bankRow . ':' . $bankEndCol . $bankRow);
-
-// Terms Section: sits beside the bank block when enough columns remain, otherwise below it
-$termsStartIndex = min(6, $colCount) + 2;
-$termsFitsBeside = ($colCount - $termsStartIndex + 1) >= 3;
-$termsCol = $termsFitsBeside ? Coordinate::stringFromColumnIndex($termsStartIndex) : 'A';
-$termsRow = $termsFitsBeside ? $lastDataRow + 2 : $bankRow + 2;
-
-$sheet->setCellValue($termsCol . $termsRow, 'You are cordially requested to settle the payment within ' . $withinPeriod);
-$sheet->mergeCells($termsCol . $termsRow . ':' . $lastCol . ($termsRow + 1));
-$sheet->getStyle($termsCol . $termsRow)->getAlignment()->setWrapText(true);
-
-$termsRow += 2;
-$sheet->setCellValue($termsCol . $termsRow, 'For Any Kind of Query Please feel free to Communicate,');
-$sheet->mergeCells($termsCol . $termsRow . ':' . $lastCol . $termsRow);
-
-$termsRow++;
-$sheet->setCellValue($termsCol . $termsRow, $contactPerson);
-$sheet->mergeCells($termsCol . $termsRow . ':' . $lastCol . $termsRow);
-
-$termsRow++;
-$sheet->setCellValue($termsCol . $termsRow, $contactPhone);
-$sheet->mergeCells($termsCol . $termsRow . ':' . $lastCol . $termsRow);
-
-$termsRow += 2;
-$sheet->setCellValue($termsCol . $termsRow, 'Credit Control & Invoicing');
-$sheet->mergeCells($termsCol . $termsRow . ':' . $lastCol . $termsRow);
-
-// Note Section
-$noteRow = max($bankRow, $termsRow) + 2;
-$noteText = "Note: This vat exemption is applicable for 100% export-oriented Industry only under SRO No. 188-Ain/2019/45-Mushok dated 13.06.2019 by the powers exercised as per section 126(1) of VAT Act, 2012. Please inform us to revise the invoice with VAT, if you are not eligible for Vat exemption under SRO No. 188-Ain/2019/45-Mushok. Service receiver will be responsible for any kind of claim/penalty for not being eligible for vat exemption issue.";
-$sheet->setCellValue('A' . $noteRow, $noteText);
-$sheet->mergeCells('A' . $noteRow . ':' . $lastCol . ($noteRow + 2));
-$sheet->getStyle('A' . $noteRow)->getAlignment()->setWrapText(true);
-$sheet->getStyle('A' . $noteRow)->getFont()->setSize(8);
-
-// Output file
-$OutputFileDirectory = dirname(__FILE__) . '/../../media/files/';
-if (!is_dir($OutputFileDirectory)) {
-    mkdir($OutputFileDirectory, 0777, true);
+// Account lines, with the contact beside the last two
+$sideText = [
+    1 => [$billText['contactIntro'], false],
+    2 => [$billText['contactName'], true],
+];
+foreach ($billText['banks'][0]['lines'] as $n => $line) {
+    $row++;
+    $otherLine = $billText['banks'][1]['lines'][$n];
+    $putText(1, $bank1End, $row, $line);
+    $putText($bank1End + 1, $bank2End, $row, $otherLine);
+    $lines = max($lineCount($line, $bank1Width), $lineCount($otherLine, $bank2Width));
+    if (isset($sideText[$n])) {
+        $putText($termsStart, $colCount, $row, $sideText[$n][0], $sideText[$n][1]);
+        $lines = max($lines, $lineCount($sideText[$n][0], $termsWidth));
+    }
+    $sheet->getRowDimension($row)->setRowHeight($lineHeight * $lines);
 }
 
-$ExcelFileName = 'bill_' . str_replace('/', '_', $BillNumber) . '_date_' . date("Y_m_d_H_i_s") . '.xlsx';
+// Lines as in the template: above and below the bank details and between the two banks
+$paymentLine = ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => $billColor['paymentLine']]];
+$bank1EndLetter = Coordinate::stringFromColumnIndex($bank1End);
+$bank2EndLetter = Coordinate::stringFromColumnIndex($bank2End);
+$sheet->getStyle('A' . $bankFirstRow . ':' . $bank2EndLetter . $row)->applyFromArray(['borders' => ['top' => $paymentLine, 'bottom' => $paymentLine]]);
+$sheet->getStyle($bank1EndLetter . $bankFirstRow . ':' . $bank1EndLetter . $row)->applyFromArray(['borders' => ['right' => $paymentLine]]);
+
+$row++;
+$gatewayCell = $putText(1, $bank2End, $row, $billText['gateway'], true, 8);
+$sheet->getStyle('A' . $row . ':' . $bank2EndLetter . $row)->applyFromArray(['borders' => ['top' => $paymentLine, 'bottom' => $paymentLine]]);
+$sheet->getStyle($gatewayCell . ':' . Coordinate::stringFromColumnIndex($bank2End) . $row)
+    ->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB($billColor['gateway']);
+$sheet->getStyle($gatewayCell)->getAlignment()->setVertical(Alignment::VERTICAL_CENTER);
+$putText($termsStart, $colCount, $row, $billText['contactRole']);
+$sheet->getRowDimension($row)->setRowHeight(max($lineHeight, 11.5 * $lineCount($billText['gateway'], $bank1Width + $bank2Width, 0.85)) + 2);
+
+$row++;
+$putText($termsStart, $colCount, $row, $billText['contactPhone']);
+$sheet->getRowDimension($row)->setRowHeight($lineHeight);
+
+//===========================================================================================================
+// Note
+//===========================================================================================================
+$row += 2;
+$noteRow = $row;
+$putText(1, $colCount, $noteRow, $richText([[$billText['noteLabel'], true], [$billText['note'], false]], 8), false, 8);
+$sheet->getRowDimension($noteRow)->setRowHeight(11.5 * $lineCount($billText['noteLabel'] . $billText['note'], $totalWidth, 0.8));
+
+//===========================================================================================================
+// Print setup: A4 landscape, one page wide, table header repeated, "Page X of Y | Confidential" footer
+//===========================================================================================================
+$pageSetup = $sheet->getPageSetup();
+$pageSetup->setOrientation(PageSetup::ORIENTATION_LANDSCAPE);
+$pageSetup->setPaperSize(PageSetup::PAPERSIZE_A4);
+$pageSetup->setFitToWidth(1);
+$pageSetup->setFitToHeight(0);
+$pageSetup->setRowsToRepeatAtTopByStartAndEnd($headerRow, $headerRow);
+$pageSetup->setPrintArea('A1:' . $lastCol . $noteRow);
+$sheet->getPageMargins()->setTop(0.4)->setBottom(0.55)->setLeft(0.3)->setRight(0.3)->setHeader(0.2)->setFooter(0.25);
+$sheet->getHeaderFooter()->setOddFooter('&L&"' . $fontName . ',Regular"&7Page &P of &N   |   ' . $billText['confidential']);
+$sheet->setSelectedCell('A1');
+
+//===========================================================================================================
+// Save and download
+//===========================================================================================================
+$ExcelFileName = $billFileBase . '.xlsx';
 $FilePath = $OutputFileDirectory . $ExcelFileName;
 
 $writer = new Xlsx($spreadsheet);

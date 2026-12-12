@@ -11,333 +11,358 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit;
 }
 
-
-$BillId = isset($_REQUEST['BillId']) ? $_REQUEST['BillId'] : -1;
-$LoginUserId = isset($_REQUEST['LoginUserId']) ? $_REQUEST['LoginUserId'] : 0;
-if ($BillId == -1) {
-    echo "Parameter is invalid";
-    exit;
-}
-
-// Print options default to on so existing links keep the full layout
-$IsPrintAmountBDT = isset($_REQUEST['IsPrintAmountBDT']) ? (int) $_REQUEST['IsPrintAmountBDT'] : 1;
-$IsPrintStyle = isset($_REQUEST['IsPrintStyle']) ? (int) $_REQUEST['IsPrintStyle'] : 1;
-$IsPrintMerchandiser = isset($_REQUEST['IsPrintMerchandiser']) ? (int) $_REQUEST['IsPrintMerchandiser'] : 1;
-$IsPrintOrderNo = isset($_REQUEST['IsPrintOrderNo']) ? (int) $_REQUEST['IsPrintOrderNo'] : 1;
-$IsPrintServiceType = isset($_REQUEST['IsPrintServiceType']) ? (int) $_REQUEST['IsPrintServiceType'] : 1;
-
-
-include_once('../env.php');
-require_once("../source/api/pdolibs/Db.class.php");
-$db = new Db();
-$date = date('d/m/Y');
-$siteTitle = reportsitetitleeng;
-
-
 //===========================================================================================================
-//===============================Generate Check List Report==================================================
+//===============================Bill Summary (PDF)==========================================================
 //===========================================================================================================
-require_once('TCPDF-master/examples/tcpdf_include.php');
-
-
-$CustomerCode = "";
-$CustomerName = "";
-$BillNumber = "";
-$Remarks = "";
-$BillDate = "";
-$withinPeriod = "15 days of invoice date";
-$contactPerson='';
-$contactPhone='';
-
-$sqlu = "SELECT UserName, Email, PhoneNo FROM t_users where UserId=$LoginUserId;";
-$sqluresult = $db->query($sqlu);
-foreach ($sqluresult as $result) {
-    $contactPerson = $result['UserName'];
-    $contactPhone = $result['PhoneNo'];
-}
-
-$TotalBaseAmount=0;
-$TotalTransactionAmount=0;
-$RebatePercentage=0;
-$RebateAmount=0;
-$RebateAmountUSD=0;
-$VATPercentage=0;
-$VATAmount=0;
-$VATAmountUSD=0;
-$TaxPercentage=0;
-$TaxAmount=0;
-$TaxAmountUSD=0;
-$Total=0;
-$TotalUSD=0;
-
-$sqlm = "SELECT b.CustomerCode, b.CustomerName, a.Remarks, a.BillNumber, a.BillDate,
-ifnull(a.TotalBaseAmount,0) as TotalBaseAmount,ifnull(a.TotalTransactionAmount,0) as TotalTransactionAmount, ifnull(a.RebatePercentage,0) as RebatePercentage, 
-ifnull(a.RebateAmount,0) as RebateAmount, ifnull(a.RebateAmountUSD,0) as RebateAmountUSD,
-ifnull(a.VATPercentage,0) as VATPercentage, ifnull(a.VATAmount,0) as VATAmount, ifnull(a.VATAmountUSD,0) as VATAmountUSD,
-ifnull(a.TaxPercentage,0) as TaxPercentage, ifnull(a.TaxAmount,0) as TaxAmount, ifnull(a.TaxAmountUSD,0) as TaxAmountUSD
-FROM t_bill a 
-inner join t_customer b on a.CustomerId=b.CustomerId
-where a.BillId=$BillId;";
-
-$sqlmresult = $db->query($sqlm);
-
-foreach ($sqlmresult as $result) {
-    $CustomerCode = $result['CustomerCode'];
-    $CustomerName = $result['CustomerName'];
-    $BillNumber = $result['BillNumber'];
-    $Remarks = $result['Remarks'];
-    $BillDate = date('d/m/Y', strtotime($result['BillDate']));
-
-    $TotalBaseAmount = $result['TotalBaseAmount'];
-    $TotalTransactionAmount = $result['TotalTransactionAmount'];
-    $RebatePercentage = $result['RebatePercentage'];
-    $RebateAmount = $result['RebateAmount'];
-    $RebateAmountUSD = $result['RebateAmountUSD'];
-    $VATPercentage = $result['VATPercentage'];
-    $VATAmount = $result['VATAmount'];
-    $VATAmountUSD = $result['VATAmountUSD'];
-    $TaxPercentage = $result['TaxPercentage'];
-    $TaxAmount = $result['TaxAmount'];
-    $TaxAmountUSD = $result['TaxAmountUSD'];
-    $Total = $TotalBaseAmount - $RebateAmount - $VATAmount - $TaxAmount;
-    $TotalUSD = $TotalTransactionAmount - $RebateAmountUSD - $VATAmountUSD - $TaxAmountUSD;
-
-}
-
-
-
-$OutputFileDirectory = dirname(__FILE__) . '/../../media/files/';
-if (!is_dir($OutputFileDirectory)) {
-    mkdir($OutputFileDirectory, 0777, true);
-}
+// Data, columns, totals and fixed wording are shared with GenerateBillExcel.php
+require_once(dirname(__FILE__) . '/bill_summary_common.php');
+require_once(dirname(__FILE__) . '/TCPDF-master/examples/tcpdf_include.php');
 
 class MYPDF extends TCPDF
 {
+    public $billTitle = '';
+    public $billRemarks = '';
+    public $billLogoFile = '';
+    public $billCompanyLine = '';
+    public $billFooterText = '';
+    public $billHeaderLineColor = [255, 199, 0];
+
+    // First page: large title with the logo on the right.
+    // Following pages: small logo, "BILL SUMMARY" on the right and the company line.
     public function Header()
     {
-        global $BillNumber,$CustomerCode, $CustomerName, $Remarks, $BillDate;
-
-        // Logo (right side)
-        $image_file = '../../image/appmenu/Intertek_Logo.png';
-        $logoWidth = 30;
-        $logoHeight = 10;
         $margins = $this->getMargins();
-        $x = $this->getPageWidth() - $margins['right'] - $logoWidth;
-        $this->Image($image_file, $x, 5, $logoWidth, $logoHeight, 'PNG', '', '', false, 150, '', false, false, 1, false, false, false);
-        // Set font
-        $this->SetFont('helvetica', 'R', 12);
-        $this->SetXY(10, 15); // adjust X and Y as needed
-        $this->writeHTMLCell(0, 0, 10, 5, '<b>'.($Remarks?"Bill (".$Remarks.")":"Bill").'</b>', 0, 0, false, true, 'L', true);
+        $pageWidth = $this->getPageWidth();
+        $contentWidth = $pageWidth - $margins['left'] - $margins['right'];
 
-         $this->SetFont('helvetica', 'R', 10);
-        $this->SetXY(10, 17); // adjust X and Y as needed
-        $headerText = 'Bill Reference No: <b>'.$BillNumber . '</b><br/>Client Code: <b>'.$CustomerCode . '</b><br/>Client Name: <b>' . htmlspecialchars($CustomerName, ENT_QUOTES, 'UTF-8') . '</b><br/>Bill Date: <b>' . htmlspecialchars($BillDate, ENT_QUOTES, 'UTF-8') . '</b>' ;
-        $this->writeHTMLCell(0, 0, 10, 12, $headerText, 0, 0, false, true, 'L', true);
- 
- 
+        if ($this->getPage() == 1) {
+            $logoWidth = 39.4;
+            $logoHeight = 13.4;
+            $this->Image($this->billLogoFile, $pageWidth - $margins['right'] - $logoWidth, 5, $logoWidth, $logoHeight, 'PNG', '', '', false, 300, '', false, false, 0, false, false, false);
+
+            $this->SetTextColor(0, 0, 0);
+            $this->SetFont('helvetica', '', 28);
+            $titleWidth = $this->GetStringWidth($this->billTitle) + 3;
+            $this->SetXY($margins['left'], 5.5);
+            $this->Cell($titleWidth, 13, $this->billTitle, 0, 0, 'L', false, '', 0, false, 'T', 'M');
+
+            if ($this->billRemarks !== '') {
+                // Smaller text, dropped slightly so it sits on the title's baseline
+                $this->SetFont('helvetica', '', 14);
+                $this->SetXY($margins['left'] + $titleWidth, 7.2);
+                $this->Cell($contentWidth - $titleWidth - $logoWidth - 6, 13, '(' . $this->billRemarks . ')', 0, 0, 'L', false, '', 1, false, 'T', 'M');
+            }
+        } else {
+            $logoWidth = 31.75;
+            $logoHeight = 10.8;
+            $this->Image($this->billLogoFile, $margins['left'], 4, $logoWidth, $logoHeight, 'PNG', '', '', false, 300, '', false, false, 0, false, false, false);
+
+            $this->SetTextColor(19, 12, 14);
+            $this->SetFont('helvetica', 'B', 12);
+            $this->SetXY($margins['left'], 4);
+            $this->Cell($contentWidth, $logoHeight, strtoupper($this->billTitle), 0, 0, 'R', false, '', 0, false, 'T', 'M');
+
+            $this->SetFont('helvetica', '', 6.5);
+            $this->SetXY($margins['left'], 15.6);
+            $this->Cell($contentWidth, 3, $this->billCompanyLine, 0, 0, 'L');
+
+            // Yellow rule under the header
+            $this->Line($margins['left'], 19.6, $margins['left'] + $contentWidth, 19.6, ['width' => 0.8, 'color' => $this->billHeaderLineColor]);
+        }
     }
 
-    // Page footer
+    // "Page X of Y   |   Confidential"
     public function Footer()
     {
-        // $this->SetFont('helvetica', 'R', 8);
-        // // $this->SetFooterMargin(30); // or any value you need
-        // $this->SetY(-30);
-        // $Text = 'The results reflect our findings at time and place of inspection. This report does not relieve sellers/manufacturers from their contractual liabilities or prejudice buyers right for compensation for any apparent and/or hidden defects not detected during our random inspection or occurring thereafter This report does not evidence shipment.';
-        // $this->MultiCell(0, 0, $Text, 0, 'L', false, 1, '', '', true, 0, false, true, 0, 'T', true);
-
-        // $this->SetY(-19);
-        // $Text = 'ITS Labtest Bangladesh Ltd., Haidar Tower, House # 668, Choydana, Ward # 34, Gazipur City Corporation, Gazipur-1704, Bangladesh';
-        // $this->MultiCell(0, 0, $Text, 0, 'C', false, 1, '', '', true, 0, false, true, 0, 'T', true);
-
-        // $this->SetY(-15);
-        // $Text = 'Tel: +88 0966 677 6669, Web: www.intertek.com';
-        // $this->MultiCell(0, 0, $Text, 0, 'C', false, 1, '', '', true, 0, false, true, 0, 'T', true);
+        $this->SetY(-7.5);
+        $this->SetTextColor(19, 12, 14);
+        $this->SetFont('helvetica', '', 7);
+        $text = 'Page ' . $this->getAliasNumPage() . ' of ' . $this->getAliasNbPages() . '   |   ' . $this->billFooterText;
+        $this->Cell(0, 4, $text, 0, 0, 'L');
     }
 }
 
+$pdf = new MYPDF('L', 'mm', 'A4', true, 'UTF-8', false);
+$pdf->billTitle = $billTitle;
+$pdf->billRemarks = $Remarks;
+$pdf->billLogoFile = $billLogoFile;
+$pdf->billCompanyLine = $billText['companyName'] . '   |   ' . implode(' ', $billText['companyAddress']);
+$pdf->billFooterText = $billText['confidential'];
 
+$pdf->SetCreator($billText['companyName']);
+$pdf->SetAuthor($billText['companyName']);
+$pdf->SetTitle($billTitle . ' ' . $BillNumber);
 
-$pdf = new MyPDF();
-$pdf->SetMargins(5, 35, 5);
-$pdf->SetAutoPageBreak(true, 5);
-$pdf->SetFont('helvetica', 'R', 9); //Global font size of this pdf
+$pdf->SetMargins(7.6, 24, 7.6);
+$pdf->SetAutoPageBreak(true, 12);
+$pdf->setCellPaddings(0, 0, 0, 0);
+$pdf->SetTextColor(19, 12, 14);
+$pdf->SetFont('helvetica', '', 10);
 $pdf->AddPage('L');
-
+// The header on the following pages is shorter than the first one
+$pdf->SetTopMargin(22.5);
 
 $margins = $pdf->getMargins();
-$tableWidth = $pdf->getPageWidth() - $margins['left'] - $margins['right'];
+$leftX = $margins['left'];
+$contentWidth = $pdf->getPageWidth() - $margins['left'] - $margins['right'];
 
-
-
-
-$sqlf = "SELECT DATE_FORMAT(STR_TO_DATE(b.TransactionDate, '%d%m%Y'), '%d/%m/%Y') as TransactionDate,
-		b.GeneralDescription9,b.TransactionReference,b.GeneralDescription11,b.GeneralDescription17,
-		b.OrderNumber,b.TransactionAmount, b.ExchangeRate, b.BaseAmount,b.GeneralDescription14,b.GeneralDescription20
-		FROM t_billitems a 
-		inner join t_invoiceitems b on a.InvoiceItemId=b.InvoiceItemId
-		where a.BillId=$BillId
-		order by a.BillItemId ASC;";
-
-$sqlLoop1result = $db->query($sqlf);
-
-
-$columns = [
-    ['key' => 'TransactionDate', 'label' => 'Invoice Date', 'width' => 6, 'align' => 'center', 'visible' => true],
-    ['key' => 'TransactionReference', 'label' => 'Invoice Number', 'width' => 10, 'align' => 'left', 'visible' => true],
-    ['key' => 'GeneralDescription9', 'label' => 'Report Number', 'width' => 8, 'align' => 'left', 'visible' => true],
-    ['key' => 'GeneralDescription11', 'label' => 'Buyer Name', 'width' => 16, 'align' => 'left', 'visible' => true],
-    ['key' => 'TransactionAmount', 'label' => 'Amount in FC', 'width' => 5, 'align' => 'right', 'visible' => true, 'number' => true],
-    ['key' => 'ExchangeRate', 'label' => 'Ex. Rate', 'width' => 4, 'align' => 'right', 'visible' => ($IsPrintAmountBDT == 1), 'number' => true],
-    ['key' => 'BaseAmount', 'label' => 'Amount in BDT', 'width' => 7, 'align' => 'right', 'visible' => ($IsPrintAmountBDT == 1), 'number' => true],
-    ['key' => 'GeneralDescription17', 'label' => 'Style number', 'width' => 13, 'align' => 'left', 'visible' => ($IsPrintStyle == 1)],
-    ['key' => 'OrderNumber', 'label' => 'Order Number', 'width' => 10, 'align' => 'left', 'visible' => ($IsPrintOrderNo == 1)],
-    ['key' => 'GeneralDescription14', 'label' => 'Merchandiser Name', 'width' => 13, 'align' => 'left', 'visible' => ($IsPrintMerchandiser == 1)],
-    ['key' => 'GeneralDescription20', 'label' => 'Service Type', 'width' => 6, 'align' => 'left', 'visible' => ($IsPrintServiceType == 1)],
-];
-
-$columns = array_values(array_filter($columns, function ($col) {
-    return $col['visible'];
-}));
-
-// Rescale the remaining widths so the table still spans the full page
-$declaredWidth = array_sum(array_column($columns, 'width'));
-foreach ($columns as $i => $col) {
-    $columns[$i]['pct'] = round(($col['width'] * 100) / $declaredWidth, 2);
-}
-
-/** Renders a row where $values maps a column key to already-formatted content. */
-function buildRow($columns, $values, $bold = false)
+function billHtml($text)
 {
-    $row = '<tr>';
-    foreach ($columns as $col) {
-        $value = isset($values[$col['key']]) ? $values[$col['key']] : '';
-        $style = ($bold && $value !== '') ? ' style="font-weight:bold"' : '';
-        $row .= '<td width="' . $col['pct'] . '%" align="' . $col['align'] . '"' . $style . '>' . $value . '</td>';
+    return htmlspecialchars((string) $text, ENT_QUOTES, 'UTF-8');
+}
+
+//===========================================================================================================
+// To / From
+//===========================================================================================================
+$textLine = function ($x, $w, $text, $style, $size) use ($pdf) {
+    $pdf->SetFont('helvetica', $style, $size);
+    $pdf->MultiCell($w, 0, $text, 0, 'L', false, 1, $x, '', true, 0, false, true, 0, 'T', false);
+};
+
+$labelLine = function ($x, $w, $labelWidth, $label, $value) use ($pdf) {
+    $pdf->SetFont('helvetica', '', 10);
+    $pdf->SetX($x);
+    $pdf->Cell($labelWidth, 0, $label, 0, 0, 'L');
+    if ($value === '') {
+        $pdf->Ln();
+        return;
     }
-    return $row . '</tr>';
-}
+    $pdf->MultiCell($w - $labelWidth, 0, $value, 0, 'L', false, 1, $x + $labelWidth, '', true, 0, false, true, 0, 'T', false);
+};
 
-$html = '<table border="1" cellpadding="3" cellspacing="0" width="100%">';
-$html .= '<thead><tr style="font-weight:bold; background-color:#FFC900;">';
-foreach ($columns as $col) {
-    $html .= '<th width="' . $col['pct'] . '%" align="' . $col['align'] . '">' . $col['label'] . '</th>';
-}
-$html .= '</tr></thead><tbody>';
+$toWidth = round($contentWidth * 0.606, 1);
+$fromX = $leftX + $toWidth;
+$fromWidth = $contentWidth - $toWidth;
+$blockTop = $pdf->GetY();
 
-foreach ($sqlLoop1result as $result) {
-    $values = [];
+$textLine($leftX, $toWidth - 6, 'To:', '', 10);
+$textLine($leftX, $toWidth - 6, $CustomerName, 'B', 12);
+if ($CustomerAddress !== '') {
+    $textLine($leftX, $toWidth - 6, $CustomerAddress, '', 10);
+}
+$pdf->Ln(4.4);
+$labelLine($leftX, $toWidth - 6, 25, 'Attention:', $AttentionName);
+$labelLine($leftX, $toWidth - 6, 25, 'Designation:', $AttentionDesignation);
+$labelLine($leftX, $toWidth - 6, 25, 'Email:', $AttentionEmail);
+$toBottom = $pdf->GetY();
+
+$pdf->SetY($blockTop);
+$textLine($fromX, $fromWidth, 'From:', '', 10);
+$textLine($fromX, $fromWidth, $billText['companyName'], 'B', 12);
+foreach ($billText['companyAddress'] as $addressLine) {
+    $textLine($fromX, $fromWidth, $addressLine, '', 10);
+}
+$pdf->Ln(4.4);
+$labelLine($fromX, $fromWidth, 29, 'Bill Reference:', $BillNumber);
+$labelLine($fromX, $fromWidth, 29, 'Client Code:', $CustomerCode);
+$labelLine($fromX, $fromWidth, 29, 'Bill Date:', $BillDate);
+$fromBottom = $pdf->GetY();
+
+$pdf->SetY(max($toBottom, $fromBottom) + 5);
+$textLine($leftX, $contentWidth, $billText['intro'], '', 10);
+$pdf->Ln(3);
+
+//===========================================================================================================
+// Invoice table. Drawn cell by cell so that a row is never split across pages, the header is repeated on
+// every page and each row carries only the light line under it.
+//===========================================================================================================
+$tableFontSize = 8;
+$x = $leftX;
+foreach ($columns as $i => $col) {
+    $columns[$i]['x'] = $x;
+    $columns[$i]['mm'] = $contentWidth * $col['share'];
+    $x += $columns[$i]['mm'];
+}
+$columnIndex = array_flip(array_column($columns, 'key'));
+
+$billRgb = function ($hex) {
+    return [hexdec(substr($hex, 0, 2)), hexdec(substr($hex, 2, 2)), hexdec(substr($hex, 4, 2))];
+};
+
+$pageBottom = $pdf->getPageHeight() - $pdf->getBreakMargin();
+$pdf->SetAutoPageBreak(false, $pdf->getBreakMargin()); // page breaks are decided row by row below
+$pdf->setCellPaddings(1.2, 1, 1.2, 1);
+$pdf->SetFont('helvetica', '', $tableFontSize);
+$minRowHeight = $pdf->getStringHeight(50, 'X');
+
+$drawTableHeader = function () use ($pdf, $columns, $billColor, $billRgb, $tableFontSize) {
+    $height = 6.4;
+    $y = $pdf->GetY();
+    list($r, $g, $b) = $billRgb($billColor['dark']);
+    $pdf->SetFillColor($r, $g, $b);
+    $pdf->SetTextColor(255, 255, 255);
+    $pdf->SetFont('helvetica', 'B', 9);
     foreach ($columns as $col) {
-        $raw = isset($result[$col['key']]) ? $result[$col['key']] : '';
-        $values[$col['key']] = !empty($col['number'])
-            ? number_format($raw, 2)
-            : htmlspecialchars($raw, ENT_QUOTES, 'UTF-8');
+        $pdf->MultiCell($col['mm'], $height, $col['label'], 0, $col['align'] == 'right' ? 'R' : 'L', true, 0, $col['x'], $y, true, 0, false, true, $height, 'M', true);
     }
-    $html .= buildRow($columns, $values);
-}
+    $pdf->SetTextColor($r, $g, $b);
+    $pdf->SetFont('helvetica', '', $tableFontSize);
+    $pdf->SetY($y + $height);
+};
 
-if (count($sqlLoop1result) > 0) {
-    // Without the BDT column the charge figures have nowhere to go, so they move to the FC column
-    $summaryRow = function ($label, $bdtValue, $fcValue) use ($columns, $IsPrintAmountBDT) {
-        $values = ['GeneralDescription11' => $label];
-        if ($IsPrintAmountBDT == 1) {
-            $values['BaseAmount'] = number_format($bdtValue, 2);
-        } else {
-            $values['TransactionAmount'] = number_format($fcValue, 2);
+/** Height of a row. $cells maps a column key to ['text' => string, 'bold' => bool, 'align' => 'L'|'R']. */
+$rowHeight = function ($cells) use ($pdf, $columns, $minRowHeight, $tableFontSize) {
+    $height = $minRowHeight;
+    foreach ($columns as $col) {
+        if (!isset($cells[$col['key']]) || $cells[$col['key']]['text'] === '') {
+            continue;
         }
-        return $values;
-    };
-
-    $html .= buildRow($columns, [
-        'GeneralDescription11' => 'Sub Total',
-        'TransactionAmount' => number_format($TotalTransactionAmount, 2),
-        'BaseAmount' => number_format($TotalBaseAmount, 2),
-    ], true);
-
-    if ($RebatePercentage > 0) {
-        $html .= buildRow($columns, $summaryRow('Rebate(' . $RebatePercentage . '%)', $RebateAmount, $RebateAmountUSD));
+        $pdf->SetFont('helvetica', empty($cells[$col['key']]['bold']) ? '' : 'B', $tableFontSize);
+        $height = max($height, $pdf->getStringHeight($col['mm'], $cells[$col['key']]['text']));
     }
+    return $height;
+};
 
-    if ($VATPercentage > 0) {
-        $html .= buildRow($columns, $summaryRow('VAT(' . $VATPercentage . '%)', $VATAmount, $VATAmountUSD));
+$newTablePage = function () use ($pdf, $drawTableHeader) {
+    $pdf->AddPage('L');
+    $drawTableHeader();
+};
+
+/** Draws a row at the current position; $fill = [fromIndex, toIndex, hex] shades part of the row. */
+$drawRow = function ($cells, $height, $fill = null) use ($pdf, $columns, $billRgb, $tableFontSize) {
+    $y = $pdf->GetY();
+    if ($fill !== null) {
+        $from = $columns[$fill[0]];
+        $to = $columns[$fill[1]];
+        $pdf->Rect($from['x'], $y, $to['x'] + $to['mm'] - $from['x'], $height, 'F', [], $billRgb($fill[2]));
     }
-
-    if ($TaxPercentage > 0) {
-        $html .= buildRow($columns, $summaryRow('Tax(' . $TaxPercentage . '%)', $TaxAmount, $TaxAmountUSD));
+    foreach ($columns as $col) {
+        if (!isset($cells[$col['key']]) || $cells[$col['key']]['text'] === '') {
+            continue;
+        }
+        $cell = $cells[$col['key']];
+        $align = isset($cell['align']) ? $cell['align'] : ($col['align'] == 'right' ? 'R' : 'L');
+        $pdf->SetFont('helvetica', empty($cell['bold']) ? '' : 'B', $tableFontSize);
+        $pdf->MultiCell($col['mm'], $height, $cell['text'], 0, $align, false, 0, $col['x'], $y, true, 0, false, true, $height, 'T', false);
     }
+    $pdf->SetY($y + $height);
+};
 
-    $html .= buildRow($columns, $summaryRow('Total', $Total, $TotalUSD), true);
+$drawLine = function ($x1, $x2, $hex) use ($pdf, $billRgb) {
+    $y = $pdf->GetY();
+    $pdf->Line($x1, $y, $x2, $y, ['width' => 0.15, 'color' => $billRgb($hex)]);
+};
+
+$drawTableHeader();
+
+foreach ($billItems as $item) {
+    $cells = [];
+    foreach ($columns as $col) {
+        $raw = isset($item[$col['key']]) ? $item[$col['key']] : '';
+        $cells[$col['key']] = ['text' => !empty($col['number']) ? number_format((float) $raw, 2) : trim(str_replace("\r", '', (string) $raw))];
+    }
+    $height = $rowHeight($cells);
+    if ($pdf->GetY() + $height > $pageBottom) {
+        $newTablePage();
+    }
+    $drawRow($cells, $height);
+    $drawLine($leftX, $leftX + $contentWidth, $billColor['rowLine']);
 }
 
-$html .= '</tbody></table>';
+// Totals: label in the Buyer Name column, Net total highlighted from the label to the last amount column.
+// As in the template, a grey line runs above every totals row (so also above Net total) from the label to
+// the last amount column, with upright lines after the label and after Amount in FC on the rows above
+// Net total. The totals rows stay together on one page.
+$highlightFrom = $columnIndex[$totalsLabelKey];
+$highlightTo = $columnIndex[$totalsLastKey];
 
-$pdf->SetFont('helvetica', 'R', 8);
-$pdf->writeHTML($html, true, false, true, false, '');
+$totalCells = [];
+$totalsHeight = 0;
+foreach ($totalRows as $n => $totalRow) {
+    $cells = [$totalsLabelKey => ['text' => $totalRow['label'], 'bold' => true, 'align' => 'R']];
+    foreach ($totalRow['values'] as $key => $amount) {
+        $cells[$key] = ['text' => number_format((float) $amount, 2), 'bold' => $totalRow['boldValues']];
+    }
+    $totalCells[$n] = ['cells' => $cells, 'height' => $rowHeight($cells) + 0.6];
+    $totalsHeight += $totalCells[$n]['height'];
+}
+if (count($totalRows) > 0 && $pdf->GetY() + $totalsHeight > $pageBottom) {
+    $newTablePage();
+}
+$totalLine = ['width' => 0.18, 'color' => $billRgb($billColor['totalLine'])];
+$totalsLeft = $columns[$highlightFrom]['x'];
+$totalsRight = $columns[$highlightTo]['x'] + $columns[$highlightTo]['mm'];
+$totalSeparators = [];
+foreach ([$totalsLabelKey, 'TransactionAmount'] as $key) {
+    $i = $columnIndex[$key];
+    if ($i < $highlightTo) {
+        $totalSeparators[] = $columns[$i]['x'] + $columns[$i]['mm'];
+    }
+}
+foreach ($totalRows as $n => $totalRow) {
+    $top = $pdf->GetY();
+    $height = $totalCells[$n]['height'];
+    $drawRow($totalCells[$n]['cells'], $height, $totalRow['highlight'] ? [$highlightFrom, $highlightTo, $billColor['highlight']] : null);
+    $pdf->Line($totalsLeft, $top, $totalsRight, $top, $totalLine);
+    if (!$totalRow['highlight']) {
+        foreach ($totalSeparators as $x) {
+            $pdf->Line($x, $top, $x, $top + $height, $totalLine);
+        }
+    }
+}
 
+$pdf->setCellPaddings(0, 0, 0, 0);
+$pdf->SetAutoPageBreak(true, $pdf->getBreakMargin());
+$pdf->SetX($leftX);
+$pdf->Ln(4);
 
+//===========================================================================================================
+// Payment information and note. Kept together: when they do not fit on the page they start a new one.
+//===========================================================================================================
+$bankHtml = [];
+foreach ($billText['banks'] as $bank) {
+    $bankHtml[] = '<b>' . billHtml($bank['name']) . '</b><br/>' . implode('<br/>', array_map('billHtml', $bank['lines']));
+}
 
-// Create two-column layout with summary tables
-$pdf->ln(2);
-$pdf->SetFont('helvetica', 'R', 8);
+$termsHtml = billHtml($billText['termsBefore']) . '<b>' . billHtml($billText['termsBold']) . '</b>' . billHtml($billText['termsAfter'])
+    . '<br/><br/>' . billHtml($billText['contactIntro'])
+    . '<br/><b>' . billHtml($billText['contactName']) . '</b>'
+    . '<br/>' . billHtml($billText['contactRole'])
+    . '<br/>' . billHtml($billText['contactPhone']);
 
-// Left column - Summary
-$summaryHtml = '<table border="1" cellpadding="3" cellspacing="0" width="100%">';
-$summaryHtml .= '<tr style="background-color:#FFC900; font-weight:bold;">';
-$summaryHtml .= '<th>Cash / BEFTN / RTGS /Pay Order / Cheque Deposit</th>';
-$summaryHtml .= '</tr>';
-$summaryHtml .= '<tr>
-                    <td width="50%"><b>Bank Name:</b> Standard Chartered Bank (SCB)</td>
-                    <td  width="50%"><b>Bank Name:</b> The Hongkong and Shanghai Banking Corporation (HSBC)</td>
-                </tr>';
-$summaryHtml .= '<tr>
-                    <td width="50%"><b>A/C Name:</b> ITS LABTEST BANGLADESH LTD</td>
-                    <td width="50%"><b>A/C Name:</b> ITS LABTEST BANGLADESH LTD</td>
-                </tr>';
-$summaryHtml .= '<tr>
-                    <td width="50%"><b>A/C Number:</b> 01-2334178-01</td>
-                    <td  width="50%"><b>A/C Number:</b> 001-289438-011</td>
-                </tr>';
-$summaryHtml .= '<tr>
-                    <td width="50%"><b>Branch:</b> Gulshan</td>
-                    <td  width="50%"><b>Branch:</b> Gulshan</td>
-                </tr>';
-$summaryHtml .= '<tr>
-                    <td style="background-color:#92d050; font-weight:bold;" width="100%">Online Payment Gateway: https://invoice.sslcommerz.com/invoice-form?&refer=5F868A8E0553C</td>
-                </tr>';
+// Lines as in the template: above and below the bank details, between the two banks, and under the gateway row
+$paymentLine = '0.5px solid #' . $billColor['paymentLine'] . ';';
+$bankLines = 'border-top:' . $paymentLine . 'border-bottom:' . $paymentLine;
 
+$paymentHtml = '<table border="0" cellpadding="3" cellspacing="0" width="100%">';
+$paymentHtml .= '<tr>';
+$paymentHtml .= '<td width="31.7%" style="' . $bankLines . 'border-right:' . $paymentLine . '">' . $bankHtml[0] . '</td>';
+$paymentHtml .= '<td width="30.5%" style="' . $bankLines . '">' . $bankHtml[1] . '</td>';
+$paymentHtml .= '<td width="37.8%" rowspan="2">' . $termsHtml . '</td>';
+$paymentHtml .= '</tr>';
+$paymentHtml .= '<tr>';
+$paymentHtml .= '<td width="62.2%" colspan="2" style="font-size:7pt;font-weight:bold;background-color:#' . $billColor['gateway'] . ';' . $bankLines . '">' . billHtml($billText['gateway']) . '</td>';
+$paymentHtml .= '</tr>';
+$paymentHtml .= '</table>';
 
+$noteHtml = '<span style="font-size:7pt;"><b>' . billHtml($billText['noteLabel']) . '</b>' . billHtml($billText['note']) . '</span>';
 
-$summaryHtml .= '</table>';
+$renderPayment = function () use ($pdf, $billText, $paymentHtml, $noteHtml) {
+    $pdf->Ln(2);
+    $pdf->SetFont('helvetica', 'B', 11);
+    $pdf->Cell(0, 0, $billText['paymentHeading'], 0, 1, 'L');
+    $pdf->Ln(1);
+    $pdf->SetFont('helvetica', '', 9);
+    $pdf->writeHTML($paymentHtml, true, false, true, false, '');
+    $pdf->Ln(1);
+    $pdf->writeHTML($noteHtml, true, false, true, false, '');
+};
 
-// Right column - Terms
-$termsHtml = '<table border="1" cellpadding="3" cellspacing="0" width="100%">';
-// $termsHtml .= '<tr>';
-// $termsHtml .= '<th>Terms & Conditions</th>';
-// $termsHtml .= '</tr>';
-$termsHtml .= '<tr>
-                <td>You are cordially requested to settle the payment within '.$withinPeriod.'<br/></td>
-              </tr>';
-$termsHtml .= '<tr>
-                <td>For Any Kind of Query Please feel free to Communicate,<br/><br/>'.$contactPerson.'<br/>'.$contactPhone.'<br/><br/><br/>Credit Control & Invoicing</td>
-              </tr>';
-$termsHtml .= '</table>';
+$pdf->startTransaction();
+$paymentStartPage = $pdf->getPage();
+$renderPayment();
+if ($pdf->getPage() != $paymentStartPage) {
+    $pdf->rollbackTransaction(true);
+    $pdf->AddPage('L');
+    $renderPayment();
+} else {
+    $pdf->commitTransaction();
+}
 
-$twoColumnHtml = '<table cellpadding="0" cellspacing="0" width="100%">';
-$twoColumnHtml .= '<tr>';
-$twoColumnHtml .= '<td width="60%" valign="top">' . $summaryHtml . '</td>';
-$twoColumnHtml .= '<td width="2%"></td>';
-$twoColumnHtml .= '<td width="38%" valign="top">' . $termsHtml . '</td>';
-$twoColumnHtml .= '</tr>';
-$twoColumnHtml .= '</table>';
-
-$pdf->writeHTML($twoColumnHtml, true, false, true, false, '');
-
-
-$pdf->ln(1); // Line break
-$pdf->MultiCell(0, 0,"Note: This vat exemption is applicable for 100% export-oriented Industry only under SRO No. 188-Ain/2019/45-Mushok dated 13.06.2019 by the powers exercised as per section 126(1) of VAT Act, 2012. Please inform us to revise the invoice with VAT, if you are not eligible for Vat exemption under SRO No. 188-Ain/2019/45-Mushok. Service receiver will be responsible for any kind of claim/penalty for not being eligible for vat exemption issue.", 0, 'C', false, 1, '', '', true, 0, false, true, 0, 'T', true);
-
-
-$CheckListFileName = 'bill_'.str_replace('/', '_', $BillNumber) . '_date_' . date("Y_m_d_H_i_s") . '.pdf';
+//===========================================================================================================
+// Save and show
+//===========================================================================================================
+$CheckListFileName = $billFileBase . '.pdf';
 $SecondFilePath = $OutputFileDirectory . $CheckListFileName;
 $pdf->Output($SecondFilePath, 'F'); // save file to disk
 
